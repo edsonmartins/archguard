@@ -564,39 +564,12 @@ func generateJwtToken(application *Application, user *User, provider string, sig
 
 	jwtMethod := tokenSigningMethod(application.TokenSigningMethod)
 
-	// the JWT token length in "JWT-Empty" mode will be very short, as User object only has two properties: owner and name
-	if application.TokenFormat == "JWT" {
-		claimsWithoutThirdIdp := getClaimsWithoutThirdIdp(claims)
-
-		token = jwt.NewWithClaims(jwtMethod, claimsWithoutThirdIdp)
-		claimsWithoutThirdIdp.ExpiresAt = jwt.NewNumericDate(refreshExpireTime)
-		claimsWithoutThirdIdp.TokenType = "refresh-token"
-		refreshToken = jwt.NewWithClaims(jwtMethod, claimsWithoutThirdIdp)
-	} else if application.TokenFormat == "JWT-Empty" {
-		claimsShort := getShortClaims(claims)
-
-		token = jwt.NewWithClaims(jwtMethod, claimsShort)
-		claimsShort.ExpiresAt = jwt.NewNumericDate(refreshExpireTime)
-		claimsShort.TokenType = "refresh-token"
-		refreshToken = jwt.NewWithClaims(jwtMethod, claimsShort)
-	} else if application.TokenFormat == "JWT-Custom" {
-		claimsCustom := getClaimsCustom(claims, application.TokenFields, application.TokenAttributes)
-
-		token = jwt.NewWithClaims(jwtMethod, claimsCustom)
-		refreshClaims := getClaimsCustom(claims, application.TokenFields, application.TokenAttributes)
-		refreshClaims["exp"] = jwt.NewNumericDate(refreshExpireTime)
-		refreshClaims["TokenType"] = "refresh-token"
-		refreshToken = jwt.NewWithClaims(jwtMethod, refreshClaims)
-	} else if application.TokenFormat == "JWT-Standard" {
-		claimsStandard := getStandardClaims(claims)
-
-		token = jwt.NewWithClaims(jwtMethod, claimsStandard)
-		claimsStandard.ExpiresAt = jwt.NewNumericDate(refreshExpireTime)
-		claimsStandard.TokenType = "refresh-token"
-		refreshToken = jwt.NewWithClaims(jwtMethod, claimsStandard)
-	} else {
-		return "", "", "", fmt.Errorf("unknown application TokenFormat: %s", application.TokenFormat)
+	accessClaims, refreshClaims, err := buildTokenClaims(application, claims, refreshExpireTime)
+	if err != nil {
+		return "", "", "", err
 	}
+	token = jwt.NewWithClaims(jwtMethod, accessClaims)
+	refreshToken = jwt.NewWithClaims(jwtMethod, refreshClaims)
 
 	cert, err := getCertByApplication(application)
 	if err != nil {
@@ -721,4 +694,41 @@ func ParseJwtTokenByApplication(token string, application *Application) (*Claims
 	}
 
 	return ParseJwtToken(token, cert)
+}
+
+// buildTokenClaims returns the access and refresh claims for the application's
+// TokenFormat. The refresh claims always carry tokenType "refresh-token" under the
+// same JSON key as the access token, so a relying party that requires
+// tokenType=access-token refuses a refresh token presented as a bearer. Before,
+// JWT-Custom wrote "TokenType" (capital T) next to the inherited
+// tokenType="access-token", and its refresh token passed as an access token.
+func buildTokenClaims(application *Application, claims Claims, refreshExpireTime time.Time) (jwt.Claims, jwt.Claims, error) {
+	switch application.TokenFormat {
+	case "JWT":
+		access := getClaimsWithoutThirdIdp(claims)
+		refresh := access
+		refresh.ExpiresAt = jwt.NewNumericDate(refreshExpireTime)
+		refresh.TokenType = "refresh-token"
+		return access, refresh, nil
+	case "JWT-Empty":
+		access := getShortClaims(claims)
+		refresh := access
+		refresh.ExpiresAt = jwt.NewNumericDate(refreshExpireTime)
+		refresh.TokenType = "refresh-token"
+		return access, refresh, nil
+	case "JWT-Custom":
+		access := getClaimsCustom(claims, application.TokenFields, application.TokenAttributes)
+		refresh := getClaimsCustom(claims, application.TokenFields, application.TokenAttributes)
+		refresh["exp"] = jwt.NewNumericDate(refreshExpireTime)
+		refresh["tokenType"] = "refresh-token"
+		return access, refresh, nil
+	case "JWT-Standard":
+		access := getStandardClaims(claims)
+		refresh := access
+		refresh.ExpiresAt = jwt.NewNumericDate(refreshExpireTime)
+		refresh.TokenType = "refresh-token"
+		return access, refresh, nil
+	default:
+		return nil, nil, fmt.Errorf("unknown application TokenFormat: %s", application.TokenFormat)
+	}
 }
